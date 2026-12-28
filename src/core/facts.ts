@@ -13,6 +13,9 @@ import { denied, regularBytes, utf8 } from "../resources/fs.js";
 
 const execute = promisify(execFile);
 const excluded = new Set([".git", "node_modules", "dist", "build", "coverage", ".next", ".turbo", ".cache", ".modeck"]);
+// Agent-managed linked checkouts (Claude Code keeps one full worktree per task here). They are other checkouts, not part of
+// this project's files, and one of them already holds as many files as the whole scan budget.
+const linkedCheckouts = [".claude/worktrees"];
 
 const gitMarker = async (directory: string): Promise<string | null> => {
   try {
@@ -60,7 +63,10 @@ const selectorAt = async (cwd: string, boundary: string): Promise<ProjectFacts["
 };
 
 type Excluded = ProjectFacts["excluded"][number];
-type Scan = { readonly files: readonly string[]; readonly entries: number; readonly excluded: readonly Excluded[] };
+// `truncated`: a size limit was reached; the walk stops and keeps what it has (sorted traversal, so the kept part is deterministic).
+type Scan = { readonly files: readonly string[]; readonly entries: number; readonly excluded: readonly Excluded[]; readonly truncated?: true };
+const truncate = (state: Scan, path: string, what: string): Scan =>
+  ({ ...state, truncated: true, excluded: [...state.excluded, { path, reason: `${what} limit reached; remaining paths not scanned` }] });
 
 // List a directory, or the skip reason when permission is denied; other errors propagate.
 const listing = async (directory: string): Promise<{ readonly entries: readonly Dirent[] } | { readonly reason: string }> => {
@@ -81,17 +87,21 @@ const scanFiles = async (root: string, stateRoot: string): Promise<Scan> => {
     if ("reason" in listed) return { ...state, excluded: [...state.excluded, { path: directory, reason: listed.reason }] };
     const { entries } = listed;
     const count = state.entries + entries.length;
-    if (count > LIMITS.scanEntries) throw modeError("E_SCAN_LIMIT", "Directory entry limit exceeded", { limit: LIMITS.scanEntries });
+    // Size limits degrade (inject from the part already scanned) instead of failing the whole hook; they still bound the work.
+    // Structural limits (depth, path length) stay errors.
+    if (count > LIMITS.scanEntries) return truncate(state, directory, "Directory entry");
     return entries.reduce(async (pending, entry) => {
       const current = await pending;
+      if (current.truncated) return current;
       const path = join(directory, entry.name);
+      if (linkedCheckouts.some(link => path === join(root, link))) return current;
       if (entry.isSymbolicLink() || entry.name === ".git" || path === stateRoot || entry.isDirectory() && excluded.has(entry.name)) return current;
       const rel = relative(root, path).split(sep).join("/");
       if (rel.length > LIMITS.pathLength) throw modeError("E_SCAN_LIMIT", "Scanned path is too long", { path });
       checkRelativePath(rel, false);
       if (entry.isDirectory()) return walk(path, depth + 1, current);
       if (!entry.isFile()) return current;
-      if (current.files.length >= LIMITS.scanFiles) throw modeError("E_SCAN_LIMIT", "File count limit exceeded", { limit: LIMITS.scanFiles });
+      if (current.files.length >= LIMITS.scanFiles) return truncate(current, path, "File count");
       return { ...current, files: [...current.files, rel] };
     }, Promise.resolve({ ...state, entries: count }));
   };
