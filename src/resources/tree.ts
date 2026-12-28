@@ -3,9 +3,20 @@ import { join, posix } from "node:path";
 import { canonical, checkRelativePath, LIMITS, sha256 } from "../contracts/index.js";
 import type { Kind, TreeEntry } from "../contracts/index.js";
 import { childPath, compare, regularBytes, requireValue, safePath } from "./fs.js";
+import { limited } from "./limit.js";
 
 export type FileData = { readonly path: string; readonly bytes: Uint8Array; readonly executable: boolean };
-export type Snapshot = { readonly entries: readonly TreeEntry[]; readonly files: ReadonlyMap<string, FileData>; readonly treeDigest: string };
+// `load` marks a partial snapshot (stat-verified cache hit): entries and treeDigest are complete, but `files` holds only
+// the resource entry file(s). Anything that needs every file's bytes must go through `whole`.
+export type Snapshot = {
+  readonly entries: readonly TreeEntry[]; readonly files: ReadonlyMap<string, FileData>; readonly treeDigest: string;
+  readonly load?: () => Promise<Snapshot>;
+};
+export const whole = (snapshot: Snapshot): Promise<Snapshot> => snapshot.load ? snapshot.load() : Promise.resolve(snapshot);
+
+// Leaf I/O fan-out while reading a tree: latency-bound on a loaded machine, so serial awaits waste the libuv pool.
+const IO_CONCURRENCY = 8;
+const sensitiveName = /^(?:\.env(?:\..*)?|\.?(?:secrets?|auth|credentials|settings|mcp)(?:[._-][^/]*)?\.json|\.?tokens?[^/]*\.json|private[-_]?key(?:[._-].*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|p12|pfx|key))$/i;
 
 export const treeDigest = (entries: readonly TreeEntry[]): string => sha256(Buffer.from(`modeck-tree-v1\n${canonical(entries)}`));
 
@@ -42,7 +53,7 @@ export const fromFiles = (directories: readonly string[], files: readonly FileDa
   return { entries, files: new Map(files.map(file => [file.path, file])), treeDigest: treeDigest(entries) };
 };
 
-type Collected = { readonly directories: readonly string[]; readonly files: readonly FileData[]; readonly bytes: number };
+type Collected = { readonly directories: readonly string[]; readonly files: readonly FileData[] };
 
 export const snapshotLocal = async (root: string, kind: Kind): Promise<Snapshot> => {
   await safePath(root);
@@ -53,40 +64,45 @@ export const snapshotLocal = async (root: string, kind: Kind): Promise<Snapshot>
     return fromFiles([], [{ path: "content.md", ...file }]);
   }
   requireValue(info.isDirectory(), "E_PATH", "Skill source must be a directory", { path: root });
-  const walk = async (relative: string, depth: number, state: Collected): Promise<Collected> => {
+  const io = limited(IO_CONCURRENCY);
+  // Tree-wide limits are enforced on shared running totals: with sibling reads in flight a per-branch accumulator
+  // cannot see the whole tree. Error codes are unchanged; which limit trips first may differ.
+  const totals = { entries: 0, bytes: 0 };
+  const walk = async (relative: string, depth: number): Promise<Collected> => {
     requireValue(depth <= LIMITS.scanDepth, "E_LIMIT", "Resource directory depth exceeded");
     const directory = relative ? childPath(root, relative) : root;
     await safePath(directory);
     // VCS metadata is not resource content (Git sources never include it either); skip a cloned skill's .git.
-    const names = (await readdir(directory)).filter(name => name.toLowerCase() !== ".git").sort(compare);
-    requireValue(state.directories.length + state.files.length + names.length <= LIMITS.treeEntries,
-      "E_LIMIT", "Resource entry limit exceeded");
-    return names.reduce(async (pending, name) => {
-      const current = await pending;
-      requireValue(current.directories.length + current.files.length < LIMITS.treeEntries,
-        "E_LIMIT", "Resource entry limit exceeded");
+    const names = (await io(() => readdir(directory))).filter(name => name.toLowerCase() !== ".git").sort(compare);
+    totals.entries += names.length;
+    requireValue(totals.entries <= LIMITS.treeEntries, "E_LIMIT", "Resource entry limit exceeded");
+    const parts = await Promise.all(names.map(async (name): Promise<Collected> => {
       const path = relative ? `${relative}/${name}` : name;
       const full = childPath(root, path);
-      requireValue(!/^(?:\.env(?:\..*)?|\.?(?:secrets?|auth|credentials|settings|mcp)(?:[._-][^/]*)?\.json|\.?tokens?[^/]*\.json|private[-_]?key(?:[._-].*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|p12|pfx|key))$/i.test(name),
+      requireValue(!sensitiveName.test(name),
         "E_INTEGRITY", "Sensitive configuration path is not allowed in a skill tree", { path: full });
-      const stat = await lstat(full);
+      const stat = await io(() => lstat(full));
       requireValue(!stat.isSymbolicLink(), "E_PATH", "Symlinks are not allowed in resources", { path: full });
-      if (stat.isDirectory()) return walk(path, depth + 1,
-        { ...current, directories: [...current.directories, path] });
+      if (stat.isDirectory()) {
+        const inner = await walk(path, depth + 1);
+        return { directories: [path, ...inner.directories], files: inner.files };
+      }
       requireValue(stat.isFile(), "E_PATH", "Only regular files and directories are allowed", { path: full });
-      const file = await regularBytes(full, path === "SKILL.md" ? LIMITS.textFileBytes : LIMITS.fileBytes);
+      const file = await io(() => regularBytes(full, path === "SKILL.md" ? LIMITS.textFileBytes : LIMITS.fileBytes));
       requireValue(!/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(file.bytes.toString("utf8")),
         "E_INTEGRITY", "Private key material is not allowed in a skill tree", { path: full });
-      const bytes = current.bytes + file.bytes.length;
-      requireValue(bytes <= LIMITS.treeBytes, "E_LIMIT", "Resource tree byte limit exceeded");
-      return { ...current, bytes, files: [...current.files, { path, ...file }] };
-    }, Promise.resolve(state));
+      totals.bytes += file.bytes.length;
+      requireValue(totals.bytes <= LIMITS.treeBytes, "E_LIMIT", "Resource tree byte limit exceeded");
+      return { directories: [], files: [{ path, ...file }] };
+    }));
+    return { directories: parts.flatMap(part => part.directories), files: parts.flatMap(part => part.files) };
   };
-  const data = await walk("", 0, { directories: [], files: [], bytes: 0 });
+  const data = await walk("", 0);
   return fromFiles(data.directories, data.files);
 };
 
 export const writeSnapshot = async (snapshot: Snapshot, root: string, readonly: boolean): Promise<void> => {
+  requireValue(!snapshot.load, "E_INTEGRITY", "Refusing to write a partial snapshot");
   await safePath(root, true);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const directories = snapshot.entries.filter(entry => entry.kind === "directory");

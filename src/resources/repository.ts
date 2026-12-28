@@ -8,7 +8,7 @@ import { childPath, commitPattern, compare, hashPattern, missing, regularBytes, 
 import { validateContext } from "./manifest.js";
 import { resourceEntry, validateNames } from "./skill.js";
 import { publishObject } from "./store.js";
-import { snapshotLocal } from "./tree.js";
+import { snapshotCached } from "./stamp.js";
 import type { Snapshot } from "./tree.js";
 
 const digest = (value: unknown): string => sha256(Buffer.from(canonical(value)));
@@ -19,7 +19,7 @@ const localSnapshot = async (context: ConfigContext, id: string, spec: ResourceS
     const source = await safePath(childPath(context.configRoot, path, spec.kind === "skill"));
     requireValue(!(spec.kind === "skill" && source === context.configRoot),
       "E_PATH", "Local skills require a dedicated directory");
-    return await snapshotLocal(source, spec.kind);
+    return await snapshotCached(source, spec.kind);
   } catch (error) {
     if (missing(error)) throw modeError("E_RESOURCE_MISSING", spec.source.type === "use"
       ? "Installed resource is missing; run modeck res init" : "Local resource is missing", { path });
