@@ -33,7 +33,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc && esbuild src/cli/bin.ts --bundle --platform=node --format=esm --target=node22 --alias:jsonc-parser=jsonc-parser/lib/esm/main.js --outfile=dist/bin/modeck.mjs --banner:js=\"import { createRequire as __modeckCreateRequire } from 'node:module'; const require = __modeckCreateRequire(import.meta.url);\""
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc && esbuild src/cli/bin.ts --bundle --platform=node --format=esm --target=node22 --alias:jsonc-parser=jsonc-parser/lib/esm/main.js --outfile=dist/bin/modeck-cli.mjs --banner:js=\"import { createRequire as __modeckCreateRequire } from 'node:module'; const require = __modeckCreateRequire(import.meta.url);\" && esbuild src/cli/launcher.ts --bundle --platform=node --format=esm --target=node22 --external:./modeck-cli.mjs --outfile=dist/bin/modeck.mjs"
   },
   "dependencies": {
     "@inquirer/checkbox": "3.0.1",

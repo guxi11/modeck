@@ -64,6 +64,10 @@ flowchart TB
 
 [事实采集](../src/core/facts.ts)以 Git worktree 根目录为边界；非 Git 目录以调用目录为边界。`.git` 文件形式的 worktree 也由 Git 探测。文件与根目录 `package.json` 中的依赖名在边界范围内收集，按稳定顺序输出；扫描跳过符号链接、`.git`、`node_modules`、构建目录、状态目录及 `.claude/worktrees`（其他检出）；文件数 / 条目数超限时保留已扫到的部分并写入 `SCAN_SKIPPED` 诊断，深度与路径长度超限仍报错；权限受限目录或依赖文件可跳过，原因进入 `SCAN_SKIPPED` 诊断。
 
+### 缓存（可随时删除）
+
+三处只读加速缓存都在 `~/.cache/modeck`（`$XDG_CACHE_HOME/modeck`，`MODECK_CACHE=<绝对路径>` 覆盖，`MODECK_NO_CACHE=1` 全部关闭），删除只损失时间：`compile/` 是 Node 编译缓存，由入口 `dist/bin/modeck.mjs`（启动器）在动态加载 `dist/bin/modeck-cli.mjs` 之前启用，hook 命令文本不变；`trees/` 是 skill 目录的 stat 签名戳，未变更的目录跳过读取与哈希（入口文件总会重读重哈希，发布前整树重读并核对 manifest；2 秒内改过的目录不写戳，最多保留 256 个）；`safePath` 的符号链接检查结果只在单个进程内记忆。
+
 `.modes` 从调用目录向边界查找，最近的文件生效。缺失或空白启用自动选择；非空内容是逗号或换行分隔的 mode ID，关闭 `auto` 选择；以 `+` 开头时保留 `auto` 选择，并追加 `+` 之后列出的 mode（仅有 `+` 等同空白）。空白文件也会终止向父目录查找。它不是 JSON，也没有禁用父 mode 的语法。
 
 [resolver](../src/core/resolve.ts)按以下顺序形成结果：

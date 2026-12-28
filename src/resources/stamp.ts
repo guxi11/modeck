@@ -1,8 +1,8 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { LIMITS, parseJson, sha256 } from "../contracts/index.js";
+import { cacheRoot } from "../contracts/cache-root.js";
 import type { Kind, TreeEntry } from "../contracts/index.js";
 import { compare, regularBytes, safePath } from "./fs.js";
 import { limited } from "./limit.js";
@@ -27,12 +27,7 @@ const ENTRY_FILES = ["SKILL.md", "content.md"];
 type Stamp = { readonly v: number; readonly kind: Kind; readonly root: string; readonly sig: string;
   readonly treeDigest: string; readonly entries: readonly TreeEntry[] };
 
-export const cacheDirectory = (): string | null => {
-  if (process.env.MODECK_NO_CACHE === "1") return null;
-  const configured = process.env.MODECK_CACHE;
-  const base = configured ? configured : join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "modeck");
-  return isAbsolute(base) ? join(base, "trees") : null;
-};
+export const cacheDirectory = (): string | null => { const root = cacheRoot(); return root ? join(root, "trees") : null; };
 
 const row = (path: string, info: BigIntStats): string =>
   [path, info.mode, info.size, info.mtimeNs, info.ctimeNs, info.ino, info.dev].join("\0");

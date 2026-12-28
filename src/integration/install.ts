@@ -282,7 +282,7 @@ export const planBind = async ({ agent, targetHome, configRoot, configRoots, sta
     }
     if (agent === "droid") await requireFactoryTopology(home, before);
     const loc = locations(agent);
-    const packagePaths = ["dist/bin/modeck.mjs", "package.json", "schemas/modes.schema.json", "schemas/manifest.schema.json"].sort();
+    const packagePaths = ["dist/bin/modeck.mjs", "dist/bin/modeck-cli.mjs", "package.json", "schemas/modes.schema.json", "schemas/manifest.schema.json"].sort();
     const packageFiles = await Promise.all(packagePaths.map(async path => {
       const image = await readImage(join(runtimeRoot, path));
       if (!image) return conflict("Required runtime asset is missing", path);
