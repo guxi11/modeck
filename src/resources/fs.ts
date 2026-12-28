@@ -30,21 +30,47 @@ export const absolute = (path: string): string => {
   return resolve(path);
 };
 
-export const safePath = async (path: string, allowMissing = false): Promise<string> => {
-  const target = absolute(path);
+// Process-lifetime memo of path checks that SUCCEEDED, so a tree walk does not re-lstat/re-realpath the same ancestors
+// for every file (realpath alone is one readlink per component, i.e. O(depth^2) syscalls per file; ~44k per hook run).
+// Trade-off, deliberately limited to one process (a hook lives 1-3s): once a prefix has been seen as a real,
+// non-symlink entry, a later swap of that prefix for a symlink *within the same process* is not noticed; every new
+// process re-verifies from scratch. Failures and missing entries are never cached (a missing path may be created next).
+const verifiedSteps = new Map<string, Promise<string>>();
+const verifiedPaths = new Map<string, Promise<string>>();
+export const clearSafePathCache = (): void => { verifiedSteps.clear(); verifiedPaths.clear(); };
+
+const memoOk = (memo: Map<string, Promise<string>>, key: string, compute: () => Promise<string>): Promise<string> => {
+  const hit = memo.get(key);
+  if (hit) return hit;
+  const pending = compute();
+  memo.set(key, pending);
+  pending.catch(() => { if (memo.get(key) === pending) memo.delete(key); });
+  return pending;
+};
+
+const verifiedStep = (next: string): Promise<string> => memoOk(verifiedSteps, next, async () => {
+  const info = await lstat(next);
+  requireValue(!info.isSymbolicLink(), "E_PATH", "Symlink path is not allowed", { path: next });
+  return await realpath(next);
+});
+
+const walkSafe = async (target: string, allowMissing: boolean): Promise<string> => {
   const root = parse(target).root;
   const walked = await target.slice(root.length).split(sep).filter(Boolean).reduce(async (pending, part) => {
     const parent = await pending;
     const next = join(parent, part);
-    try {
-      const info = await lstat(next);
-      requireValue(!info.isSymbolicLink(), "E_PATH", "Symlink path is not allowed", { path: next });
-      return await realpath(next);
-    } catch (error) { if (!allowMissing || !missing(error)) throw error; }
+    try { return await verifiedStep(next); }
+    catch (error) { if (!allowMissing || !missing(error)) throw error; }
     return next;
   }, Promise.resolve(root));
   try { return await realpath(walked); }
   catch (error) { if (allowMissing && missing(error)) return walked; throw error; }
+};
+
+export const safePath = async (path: string, allowMissing = false): Promise<string> => {
+  const target = absolute(path);
+  // Only the strict form is memoized as a whole: a missing-tolerant call must re-observe what exists.
+  return allowMissing ? walkSafe(target, true) : memoOk(verifiedPaths, target, () => walkSafe(target, false));
 };
 
 export const childPath = (root: string, path: string, allowRoot = false): string => {
