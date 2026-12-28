@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { agentDefinitions, isAgent, LIMITS, modeError } from "../contracts/index.js";
-import type { Agent, EncodeHookRequest, HookEvent, HookReply } from "../contracts/index.js";
+import type { Agent, AgentAdapter, EncodeHookRequest, HookEvent, HookReply } from "../contracts/index.js";
 import { object } from "./fs.js";
 
 export const encodeHook = ({ rendered }: EncodeHookRequest): HookReply => {
@@ -27,10 +27,12 @@ export const parseEvent = (value: unknown, agent?: Agent): HookEvent => {
   return { hook_event_name: "SessionStart", cwd: resolvedCwd, session_id: sessionId, source: raw.source };
 };
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-export const hookGroup = (agent: Agent, cli: string, configRoot: string, stateRoot: string, node = process.execPath) => {
-  const adapter = agentDefinitions[agent].hook;
+// `previous`: the group an older modeck wrote before `matcherSources` narrowed the matcher. Only used to recognise an
+// existing ownership record as ours (so it can be upgraded); new plans are always written with the current matcher.
+export const hookGroup = (agent: Agent, cli: string, configRoot: string, stateRoot: string, node = process.execPath, previous = false) => {
+  const adapter: AgentAdapter["hook"] = agentDefinitions[agent].hook;
   return {
-    ...(adapter.matcher ? { matcher: `^(${adapter.sources.join("|")})$` } : {}),
+    ...(adapter.matcher ? { matcher: `^(${((previous ? undefined : adapter.matcherSources) ?? adapter.sources).join("|")})$` } : {}),
     hooks: [{ type: "command", command: [node, cli, "hook", "--agent", agent,
       "--config", configRoot, "--state", stateRoot].map(quote).join(" "),
     timeout: LIMITS.hookTimeoutSeconds, ...adapter.commandOptions }],

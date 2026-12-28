@@ -26,7 +26,11 @@ export type AgentAdapter = {
     readonly rulesyncFile?: string;
     readonly event: string;
     readonly canonicalEvent: string;
+    // Every source the hook accepts at run time. Registrations written by an older modeck may still fire for sources that
+    // the current matcher no longer lists, so narrowing `matcherSources` never makes an installed hook reject an event.
     readonly sources: readonly string[];
+    // Sources the registered matcher subscribes to; defaults to `sources`.
+    readonly matcherSources?: readonly string[];
     readonly cwdFallback: boolean;
     readonly commandOptions: { readonly additionalContextLimit?: number };
     readonly nativeContainer: "hooks" | "events" | "versioned-hooks";
@@ -57,8 +61,11 @@ export const agentDefinitions = {
     // claude-code 2.1.84 binary (truncation constant f$8 = 1e4).
     contextLimit: { chars: 10_000 },
     executable: "claude", rulesyncTarget: "claudecode", configDirectory: ".claude", configEnvironment: "CLAUDE_CONFIG_DIR",
+    // resume / fork replay the transcript, which already holds the context injected at startup (measured on real sessions:
+    // every resume re-ran the hook, 6.5s median, and appended a second copy). Skipping them keeps the hook off the resume
+    // path; the cost is that aiconfig edits reach a resumed session only at its next startup / clear / compact.
     hook: { file: ".claude/settings.json", event: "SessionStart", canonicalEvent: "sessionStart", sources: claudeSources,
-      cwdFallback: false, commandOptions: {}, nativeContainer: "hooks", nativeEntries: "groups", output: "hookSpecificOutput",
+      matcherSources: ["startup", "clear", "compact"], cwdFallback: false, commandOptions: {}, nativeContainer: "hooks", nativeEntries: "groups", output: "hookSpecificOutput",
       input: "standard", matcher: true, timeoutField: "timeout" },
     skills: { projectDirectory: ".claude/skills", ancestors: true, sharedHome: null, system: null,
       requireMetadata: false, recursive: false, qualifiedFallback: false },

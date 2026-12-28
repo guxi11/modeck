@@ -205,9 +205,10 @@ export const loadRecord = async (home: string, agent: Agent): Promise<BindRecord
   if (!command.endsWith(suffix)) return conflict("Manifest hook does not match its configuration and runtime");
   const executable = command.slice(0, -suffix.length);
   const node = executable.slice(1, -1).replaceAll("'\\''", "'");
+  const { configRoot, stateRoot } = value;
   // Validate the recorded absolute executable, without requiring an old Node installation to remain present.
   if (!isAbsolute(node) || /\p{Cc}/u.test(node)
-    || canonical(group) !== canonical(hookGroup(agent, homePath(home, cli), value.configRoot, value.stateRoot, node))) {
+    || ![false, true].some(previous => canonical(group) === canonical(hookGroup(agent, homePath(home, cli), configRoot, stateRoot, node, previous)))) {
     return conflict("Manifest hook identity is invalid");
   }
   if (value.beforeHookFile !== null) {
